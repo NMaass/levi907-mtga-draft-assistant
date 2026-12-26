@@ -1,0 +1,32 @@
+name: Windows
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install PySide6-Essentials==6.8.3 winsdk==1.0.0b10 pyinstaller==6.16.0
+      - run: python -m unittest
+      - run: python assistant.py --test
+      - run: pyinstaller --noconfirm --name Levi907 --windowed --collect-all winsdk --add-data "FRA.json;." --add-data "TRK.json;." assistant.py
+      - run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" setup.iss
+          if ($LASTEXITCODE) { exit 1 }
+          $install = Start-Process .\Levi907-Setup.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($install.ExitCode) { exit 1 }
+          $test = Start-Process "$env:LOCALAPPDATA\Levi907\Levi907.exe" -ArgumentList '--test' -PassThru
+          if (!$test.WaitForExit(45000) -or $test.ExitCode) { throw 'Installed OCR test failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows
+          path: |
+            Levi907-Setup.exe
+            preview.png
+            dist/Levi907/warn*.txt

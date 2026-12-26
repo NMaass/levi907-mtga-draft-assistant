@@ -1,0 +1,338 @@
+import asyncio, ctypes, json, os, re, sys, time, webbrowser
+from pathlib import Path
+from difflib import SequenceMatcher
+from concurrent.futures import ThreadPoolExecutor
+from PySide6.QtCore import Qt, QTimer, QSettings, QPoint, QBuffer, QIODevice
+from PySide6.QtGui import QCursor, QIcon, QPixmap, QPainter, QColor, QFont
+from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QComboBox, QLineEdit, QPushButton, QSystemTrayIcon, QMenu, QFormLayout, QMessageBox)
+from core import Arena, SETS, rows, heat
+
+ROOT='https://github.com/NMaass/levi907-mtga-draft-assistant'
+LOG=Path(os.getenv('USERPROFILE',''))/'AppData/LocalLow/Wizards Of The Coast/MTGA/Player.log'
+user=ctypes.windll.user32
+user.GetForegroundWindow.restype=ctypes.c_void_p
+user.GetWindowTextW.argtypes=[ctypes.c_void_p,ctypes.c_wchar_p,ctypes.c_int]
+def foreground():
+    title=ctypes.create_unicode_buffer(512)
+    user.GetWindowTextW(user.GetForegroundWindow(),title,512)
+    return title.value.lower().strip() in ('mtga','mtg arena','magic: the gathering arena','mtgarena')
+
+async def read_image(data):
+    from winsdk.windows.media.ocr import OcrEngine
+    from winsdk.windows.graphics.imaging import BitmapDecoder
+    from winsdk.windows.storage.streams import InMemoryRandomAccessStream, DataWriter
+    from winsdk.windows.globalization import Language
+    stream=InMemoryRandomAccessStream()
+    writer=DataWriter(stream)
+    writer.write_bytes(data)
+    await writer.store_async()
+    writer.detach_stream()
+    stream.seek(0)
+    decoder=await BitmapDecoder.create_async(stream)
+    bitmap=await decoder.get_software_bitmap_async()
+    engine=OcrEngine.try_create_from_language(Language('en-US'))
+    if not engine:
+        raise RuntimeError('Install English OCR in Windows language settings.')
+    result=await engine.recognize_async(bitmap)
+    return [(line.text,line.words[0].bounding_rect.x,line.words[0].bounding_rect.y)
+            for line in result.lines if line.words]
+
+def identify(data,x,y,db):
+    def clean(s):
+        return re.sub('[^a-z0-9]','',s.lower())
+    hits=[]
+    for line,left,top in asyncio.run(read_image(data)):
+        text=clean(line)
+        for id,c in db.items():
+            name=clean(c['name'])
+            if not name or not text:
+                continue
+            score=SequenceMatcher(None,name,text[:len(name)]).ratio()
+            if score>=.84 and len(text)<=len(name)+6:
+                hits.append(((left-x)**2*.22+(top-y)**2+50000*(1-score),id))
+    return min(hits)[1] if hits else None
+
+class Panel(QWidget):
+    def __init__(self):
+        super().__init__(None,Qt.Tool|Qt.FramelessWindowHint|Qt.WindowStaysOnTopHint|Qt.WindowDoesNotAcceptFocus|Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setFixedWidth(382)
+        self.box=QVBoxLayout(self)
+        self.box.setContentsMargins(21,17,21,17)
+        self.box.setSpacing(9)
+        self.setStyleSheet('background:#151c20;color:#f5f1e6')
+    def clear(self):
+        while self.box.count():
+            self.box.takeAt(0).widget().deleteLater()
+    def row(self,*cells,size=14,color='#f5f1e6',bold=False):
+        w=QWidget()
+        layout=QHBoxLayout(w)
+        layout.setContentsMargins(0,0,0,0)
+        for i,cell in enumerate(cells):
+            label=QLabel(str(cell))
+            label.setTextFormat(Qt.PlainText)
+            label.setStyleSheet(f'color:{color};font-size:{size}px;font-weight:{600 if bold else 400}')
+            if i:
+                label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+                label.setFixedWidth(91)
+            else:
+                label.setWordWrap(True)
+            layout.addWidget(label,0 if i else 1)
+        self.box.addWidget(w)
+    def note(self,*texts):
+        self.row(*texts,size=12,color='#afbfbd')
+    def rule(self):
+        line=QWidget()
+        line.setFixedHeight(1)
+        line.setStyleSheet('background:#38454a')
+        self.box.addWidget(line)
+    def place(self,pos):
+        self.adjustSize()
+        screen=app.screenAt(pos) or app.primaryScreen()
+        rect=screen.availableGeometry()
+        x=pos.x()+48
+        if x+self.width()>rect.right():
+            x=pos.x()-self.width()-48
+        self.move(max(rect.left(),x),max(rect.top(),min(rect.bottom()-self.height(),pos.y()-75)))
+        self.show()
+
+def summary(panel,arena,pair):
+    _,nums,unknown=arena.pool(pair)
+    panel.rule()
+    panel.note('TWO-DROPS','REMOVAL','CHEAP')
+    panel.row(f'{nums[0]} / 5',nums[1],nums[2],size=19,bold=True)
+    if unknown:
+        panel.note(f'{unknown} unrecognized picks excluded')
+
+def card_view(panel,arena,card,pair):
+    panel.clear()
+    panel.note(f'{arena.mode.upper()}    /    {arena.code}   ·   17Lands',pair or 'Open')
+    panel.row(card['name'],size=21,bold=True)
+    panel.rule()
+    panel.note('COLOR PAIR','GAMES','GIH WIN')
+    for key,g,n,w in rows(card,pair):
+        panel.row(key+('   •   Yours' if key==pair else ''),f'{g:,}',f'{w/n:.1%}' if n>=100 else '—',
+                  color='#9de8ca' if key==pair else '#f5f1e6',bold=key==pair)
+    if not card['stats']:
+        panel.note('No game data for this card')
+    panel.note('Win rate hidden below 100 games in hand')
+    if arena.mode=='Draft':
+        summary(panel,arena,pair)
+
+def icon():
+    pix=QPixmap(64,64)
+    pix.fill(Qt.transparent)
+    p=QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor('#151c20'))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(2,2,60,60,14,14)
+    p.setPen(QColor('#9de8ca'))
+    p.setFont(QFont('Segoe UI',25,QFont.Bold))
+    p.drawText(pix.rect(),Qt.AlignCenter,'7')
+    p.end()
+    return QIcon(pix)
+
+class Controller:
+    def __init__(self):
+        self.arena=Arena()
+        self.panel=Panel()
+        self.dots=[]
+        self.held=None
+        self.future=None
+        self.worker=ThreadPoolExecutor(1)
+        self.file=None
+        self.settings=QSettings('Levi907','Draft Assistant')
+        self.keys=self.settings.value('keys','ASBD')
+        self.colors=self.settings.value('colors','')
+        self.tray=QSystemTrayIcon(icon())
+        self.tray.setToolTip("Levi907's MTGA Draft Assistant")
+        self.menu=QMenu()
+        self.menu.addAction('Colors and shortcuts',self.options)
+        self.menu.addAction('Send public feedback',lambda:webbrowser.open(ROOT+'/issues/new?template=feedback.yml'))
+        self.menu.addAction('17Lands public datasets',lambda:webbrowser.open('https://www.17lands.com/public_datasets'))
+        self.menu.addAction('Quit',app.quit)
+        self.tray.setContextMenu(self.menu)
+        self.tray.show()
+        self.tick=QTimer()
+        self.tick.timeout.connect(self.poll)
+        self.tick.start(35)
+        self.tail=QTimer()
+        self.tail.timeout.connect(self.read)
+        self.tail.start(400)
+        self.read()
+
+    def options(self):
+        self.win=QWidget()
+        self.win.setWindowTitle("Levi907  /  Draft preferences")
+        form=QFormLayout(self.win)
+        combo=QComboBox()
+        combo.addItems(['Auto','WU','WB','WR','WG','UB','UR','UG','BR','BG','RG'])
+        combo.setCurrentText(self.colors or 'Auto')
+        form.addRow('Count cards in',combo)
+        fields=[]
+        for name,k in zip(('Inspect','Pack heat','Pool','Wheel'),self.keys):
+            field=QLineEdit(k)
+            field.setMaxLength(1)
+            fields.append(field)
+            form.addRow(name+'     Alt +',field)
+        save=QPushButton('Save')
+        def apply():
+            keys=''.join(f.text().upper() for f in fields)
+            if not re.fullmatch('[A-Z0-9]{4}',keys) or len(set(keys))!=4:
+                QMessageBox.warning(self.win,'Shortcuts','Choose four different letters or digits.')
+                return
+            self.keys=keys
+            self.colors=combo.currentText() if combo.currentIndex() else ''
+            self.settings.setValue('keys',keys)
+            self.settings.setValue('colors',self.colors)
+            self.win.close()
+        save.clicked.connect(apply)
+        form.addRow(save)
+        self.win.show()
+
+    def read(self):
+        try:
+            st=LOG.stat()
+            if not self.file or self.file.tell()>st.st_size or os.fstat(self.file.fileno()).st_ino!=st.st_ino:
+                if self.file:
+                    self.file.close()
+                self.file=LOG.open('rb')
+                self.arena=Arena()
+            for _ in range(4000):
+                pos=self.file.tell()
+                line=self.file.readline()
+                if not line.endswith(b'\n'):
+                    self.file.seek(pos)
+                    break
+                self.arena.line(line.decode('utf8','replace'))
+        except OSError:
+            self.file=None
+
+    def poll(self):
+        pressed=lambda k:user.GetAsyncKeyState(k)&0x8000
+        key=next((i for i,k in enumerate(self.keys) if pressed(ord(k))),None) if pressed(18) and foreground() else None
+        if key!=self.held:
+            self.held=key
+            self.panel.hide()
+            for dot in self.dots:
+                dot.close()
+            self.dots=[]
+            self.future=None
+            if key is not None:
+                self.open(key)
+        if self.future and self.future.done():
+            job,self.future=self.future,None
+            try:
+                result=job.result()
+            except Exception:
+                self.message('Windows OCR unavailable','Check the English language pack.')
+                return
+            if key==1:
+                for x,y,c in result:
+                    dot=QLabel(None, self.panel.windowFlags())
+                    dot.setAttribute(Qt.WA_ShowWithoutActivating)
+                    dot.setAttribute(Qt.WA_TranslucentBackground)
+                    dot.setFixedSize(18,18)
+                    pm=QPixmap(18,18)
+                    pm.fill(Qt.transparent)
+                    p=QPainter(pm)
+                    p.setRenderHint(QPainter.Antialiasing)
+                    p.setBrush(QColor(c))
+                    p.drawEllipse(1,1,15,15)
+                    p.end()
+                    dot.setPixmap(pm)
+                    dot.move(x-9,y-9)
+                    dot.show()
+                    self.dots.append(dot)
+                if not result:
+                    self.message('No titles recognized','Wait for the pack to settle and try again.')
+            elif result and self.arena.code in SETS and result in SETS[self.arena.code]:
+                card_view(self.panel,self.arena,SETS[self.arena.code][result],self.pair)
+                self.panel.place(self.pos)
+            else:
+                self.message('No card recognized','Hover until the enlarged title appears.')
+
+    def message(self,title,note):
+        self.panel.clear()
+        self.panel.row(title,size=18,bold=True)
+        self.panel.note(note)
+        self.panel.place(self.pos)
+
+    def open(self,key):
+        a=self.arena
+        self.pos=QCursor.pos()
+        self.pair=a.pool(self.colors)[0]
+        if a.mode=='Idle' or not a.code:
+            self.message('Waiting for a supported draft','Enable Detailed Logs in Arena. Supports FRA and TRK.')
+            return
+        if a.mode=='Match' and key!=0:
+            self.message('In game','Hold Alt + '+self.keys[0]+' to inspect a card from the last draft.')
+            return
+        db=SETS[a.code]
+        if key==2:
+            self.panel.clear()
+            self.panel.row('Draft pool',self.pair or 'Open',size=20,bold=True)
+            summary(self.panel,a,self.pair)
+            self.panel.note('Pinned colors' if self.colors else 'Estimated colors   ·   Change in tray')
+            self.panel.place(self.pos)
+        elif key==3:
+            self.panel.clear()
+            self.panel.row('Gone since last pass',size=19,bold=True)
+            if not a.missing:
+                self.panel.note('No returning pack to compare yet.')
+            for id in a.missing:
+                card=db.get(id,{})
+                self.panel.row(card.get('name','Unknown'),card.get('colors',''),card.get('rarity',''))
+            self.panel.place(self.pos)
+        else:
+            screen=app.screenAt(self.pos) or app.primaryScreen()
+            origin=screen.geometry().topLeft()
+            local=self.pos-origin
+            pix=screen.grabWindow(0)
+            scale=pix.width()/screen.geometry().width()
+            buffer=QBuffer()
+            buffer.open(QIODevice.WriteOnly)
+            pix.save(buffer,'PNG')
+            data=bytes(buffer.data())
+            if key==0:
+                self.future=self.worker.submit(identify,data,local.x()*scale,local.y()*scale,db)
+            else:
+                pack={id:db[id] for id in a.pack if id in db}
+                def locate():
+                    dots=[]
+                    for line,x,y in asyncio.run(read_image(data)):
+                        for c in pack.values():
+                            if line.casefold().startswith(c['name'].casefold()):
+                                dots.append((origin.x()+int(x/scale)-9,origin.y()+int(y/scale)+7,heat(c,db)))
+                                break
+                    return dots
+                self.future=self.worker.submit(locate)
+
+if __name__=='__main__':
+    app=QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setFont(QFont('Segoe UI',10))
+    if '--test' in sys.argv:
+        a=Arena()
+        a.mode='Draft'
+        a.code='FRA'
+        a.picks={(1,1):['106226']}
+        p=Panel()
+        card_view(p,a,SETS['FRA']['106226'],'WU')
+        p.adjustSize()
+        assert p.grab().save('preview.png')
+        test=QPixmap(420,100)
+        test.fill(Qt.white)
+        painter=QPainter(test)
+        painter.setFont(QFont('Arial',22))
+        painter.drawText(test.rect(),Qt.AlignCenter,'Academic Ascent')
+        painter.end()
+        buf=QBuffer()
+        buf.open(QIODevice.WriteOnly)
+        test.save(buf,'PNG')
+        assert identify(bytes(buf.data()),80,60,SETS['FRA'])=='106226'
+    else:
+        control=Controller()
+        sys.exit(app.exec())
