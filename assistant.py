@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import Qt, QTimer, QSettings, QPoint, QBuffer, QIODevice
 from PySide6.QtGui import QCursor, QIcon, QPixmap, QPainter, QColor, QFont
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QComboBox, QLineEdit, QPushButton, QSystemTrayIcon, QMenu, QFormLayout, QMessageBox)
+    QComboBox, QLineEdit, QPushButton, QSystemTrayIcon, QMenu, QFormLayout, QMessageBox, QPlainTextEdit)
 from core import Arena, SETS, rows, heat
 
 ROOT='https://github.com/NMaass/levi907-mtga-draft-assistant'
@@ -143,6 +143,7 @@ class Controller:
         self.future=None
         self.worker=ThreadPoolExecutor(1)
         self.file=None
+        self.opponent=''
         self.settings=QSettings('Levi907','Draft Assistant')
         self.keys=self.settings.value('keys','ASBD')
         self.colors=self.settings.value('colors','')
@@ -150,6 +151,7 @@ class Controller:
         self.tray.setToolTip("Levi907's MTGA Draft Assistant")
         self.menu=QMenu()
         self.menu.addAction('Colors and shortcuts',self.options)
+        self.menu.addAction('Paste open decklist',self.decklist)
         self.menu.addAction('Send public feedback',lambda:webbrowser.open(ROOT+'/issues/new?template=feedback.yml'))
         self.menu.addAction('17Lands public datasets',lambda:webbrowser.open('https://www.17lands.com/public_datasets'))
         self.menu.addAction('Quit',app.quit)
@@ -163,6 +165,23 @@ class Controller:
         self.tail.start(400)
         self.read()
 
+    def decklist(self):
+        self.deckwin=QWidget()
+        self.deckwin.setWindowTitle("Opponent's open decklist")
+        layout=QVBoxLayout(self.deckwin)
+        layout.addWidget(QLabel('Paste a public list. Clear the text and save to remove it.'))
+        editor=QPlainTextEdit()
+        editor.setPlainText(self.opponent)
+        editor.setPlaceholderText('4 Card name')
+        layout.addWidget(editor)
+        save=QPushButton('Keep until exit')
+        def apply():
+            self.opponent=editor.toPlainText().strip()
+            self.deckwin.close()
+        save.clicked.connect(apply)
+        layout.addWidget(save)
+        self.deckwin.show()
+
     def options(self):
         self.win=QWidget()
         self.win.setWindowTitle("Levi907  /  Draft preferences")
@@ -172,7 +191,7 @@ class Controller:
         combo.setCurrentText(self.colors or 'Auto')
         form.addRow('Count cards in',combo)
         fields=[]
-        for name,k in zip(('Inspect','Pack heat','Pool','Wheel'),self.keys):
+        for name,k in zip(('Inspect','Pack heat','Pool','Wheel / opponent'),self.keys):
             field=QLineEdit(k)
             field.setMaxLength(1)
             fields.append(field)
@@ -214,6 +233,7 @@ class Controller:
         pressed=lambda k:user.GetAsyncKeyState(k)&0x8000
         key=next((i for i,k in enumerate(self.keys) if pressed(ord(k))),None) if pressed(18) and foreground() else None
         if key!=self.held:
+            self.decktext=None
             self.held=key
             self.panel.hide()
             for dot in self.dots:
@@ -222,6 +242,9 @@ class Controller:
             self.future=None
             if key is not None:
                 self.open(key)
+        if key==3 and self.arena.mode=='Match' and getattr(self,'decktext',None) and self.opponent and self.panel.isVisible():
+            scroll=self.decktext.verticalScrollBar()
+            scroll.setValue(scroll.value()+int(bool(pressed(40)))-int(bool(pressed(38))))
         if self.future and self.future.done():
             job,self.future=self.future,None
             try:
@@ -264,6 +287,21 @@ class Controller:
         a=self.arena
         self.pos=QCursor.pos()
         self.pair=a.pool(self.colors)[0]
+        if a.mode=='Match' and key==3:
+            if not self.opponent:
+                self.message('No open decklist','Right-click the tray icon to paste a public list.')
+                return
+            self.panel.clear()
+            self.panel.row('Opponent', 'Pasted list',size=18,bold=True)
+            text=QPlainTextEdit()
+            text.setReadOnly(True)
+            text.setPlainText(self.opponent)
+            text.setStyleSheet('border:0;font-size:14px')
+            text.setFixedHeight(min(510,(app.screenAt(self.pos) or app.primaryScreen()).availableGeometry().height()-150))
+            self.panel.box.addWidget(text)
+            self.panel.place(self.pos)
+            self.decktext=text
+            return
         if a.mode=='Idle' or not a.code:
             self.message('Waiting for a supported draft','Enable Detailed Logs in Arena. Supports FRA and TRK.')
             return
@@ -332,7 +370,16 @@ if __name__=='__main__':
         buf=QBuffer()
         buf.open(QIODevice.WriteOnly)
         test.save(buf,'PNG')
-        assert identify(bytes(buf.data()),80,60,SETS['FRA'])=='106226'
+        control=Controller()
+        assert control.worker.submit(identify,bytes(buf.data()),80,60,SETS['FRA']).result()=='106226'
+        control.arena=a
+        control.open(2)
+        control.panel.hide()
+        a.mode='Match'
+        control.opponent='4 Academic Ascent'
+        control.open(3)
+        assert control.decktext.toPlainText()==control.opponent
+        control.tray.hide()
     else:
         control=Controller()
         sys.exit(app.exec())

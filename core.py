@@ -50,10 +50,12 @@ class Arena:
         self.pending=''
 
     def line(self,line):
-        if 'MatchGameRoomStateType_MatchCompleted' in line or 'DraftComplete' in line:
+        if 'MatchGameRoomStateType_MatchCompleted' in line or 'DraftComplete' in line or 'Draft_CompleteDraft' in line:
             self.mode='Idle'
         elif 'GameStateMessage' in line or 'MatchGameRoomStateType_Playing' in line:
             self.mode='Match'
+        if self.pending and line.lstrip().startswith(('[Unity','[Client','Draft.Notify')):
+            self.pending=''
         if self.pending:
             line=self.pending+line
             self.pending=''
