@@ -18,15 +18,23 @@ jobs:
       - name: Send feedback link
         env:
           TAYNE_WSS_URL: ${{ secrets.TAYNE_WSS_URL }}
+          TAYNE_RELAY_URL: ${{ secrets.TAYNE_RELAY_URL }}
         shell: bash
         run: |
           node --input-type=module <<'JS'
           import { readFileSync } from 'node:fs';
           const { issue, comment, repository } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
           const endpoint = process.env.TAYNE_WSS_URL;
-          if (!endpoint) { console.log('::warning::Tayne alerts inactive. Set TAYNE_WSS_URL.'); process.exit(0); }
-          if (!endpoint?.startsWith('wss://')) throw Error('Configure TAYNE_WSS_URL in Actions secrets');
           const url = (comment ?? issue).html_url;
+          const relay = process.env.TAYNE_RELAY_URL;
+          if (relay) {
+            if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(relay)) throw Error('Invalid relay URL');
+            const response = await fetch(relay, { method: 'POST', body: url, signal: AbortSignal.timeout(35000) });
+            if (!response.ok || (await response.text()).trim() !== 'ok') throw Error('Relay did not acknowledge feedback');
+            process.exit(0);
+          }
+          if (!endpoint) { console.log('::warning::Tayne alerts inactive. Configure a delivery endpoint.'); process.exit(0); }
+          if (!endpoint.startsWith('wss://')) throw Error('Configure TAYNE_WSS_URL in Actions secrets');
           const event = comment ? 'issue_comment.created' : 'issues.opened';
           const payload = {
             id: event + ':' + (comment ?? issue).id,
