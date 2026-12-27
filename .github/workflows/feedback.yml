@@ -1,0 +1,49 @@
+name: Notify Tayne
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+jobs:
+  alert:
+    if: github.event.issue.pull_request == null
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Send feedback link
+        env:
+          TAYNE_WSS_URL: ${{ secrets.TAYNE_WSS_URL }}
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const { issue, comment, repository } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
+          const endpoint = process.env.TAYNE_WSS_URL;
+          if (!endpoint?.startsWith('wss://')) throw Error('Configure TAYNE_WSS_URL in Actions secrets');
+          const url = (comment ?? issue).html_url;
+          const event = comment ? 'issue_comment.created' : 'issues.opened';
+          const payload = {
+            id: event + ':' + (comment ?? issue).id,
+            event, url,
+            text: 'Please review new ' + (comment ? 'feedback comment' : 'feedback') +
+              ' on ' + repository.full_name + ' #' + issue.number + ' ' + url
+          };
+          let socket;
+          try { socket = new WebSocket(endpoint); }
+          catch { throw Error('Invalid WebSocket configuration'); }
+          const timeout = setTimeout(() => process.exit(1), 15000);
+          socket.onopen = () => {
+            socket.send(JSON.stringify(payload));
+            socket.close(1000);
+          };
+          socket.onerror = () => process.exit(1);
+          socket.onclose = e => {
+            clearTimeout(timeout);
+            if (!e.wasClean || e.code !== 1000) process.exitCode = 1;
+          };
+          JS
