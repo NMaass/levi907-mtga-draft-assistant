@@ -24,6 +24,7 @@ jobs:
           import { readFileSync } from 'node:fs';
           const { issue, comment, repository } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
           const endpoint = process.env.TAYNE_WSS_URL;
+          if (!endpoint) { console.log('::warning::Tayne alerts inactive. Set TAYNE_WSS_URL.'); process.exit(0); }
           if (!endpoint?.startsWith('wss://')) throw Error('Configure TAYNE_WSS_URL in Actions secrets');
           const url = (comment ?? issue).html_url;
           const event = comment ? 'issue_comment.created' : 'issues.opened';
