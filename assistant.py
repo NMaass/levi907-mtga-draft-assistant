@@ -1,11 +1,12 @@
-import asyncio, ctypes, json, os, re, sys, time, webbrowser
+import asyncio, ctypes, os, re, sys, webbrowser
 from pathlib import Path
 from difflib import SequenceMatcher
 from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import Qt, QTimer, QSettings, QPoint, QBuffer, QIODevice
 from PySide6.QtGui import QCursor, QIcon, QPixmap, QPainter, QColor, QFont
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QComboBox, QLineEdit, QPushButton, QSystemTrayIcon, QMenu, QFormLayout, QMessageBox, QPlainTextEdit)
+    QComboBox, QPushButton, QSystemTrayIcon, QMenu, QFormLayout, QMessageBox, QPlainTextEdit)
+from shortcuts import DEFAULT, KEYS, MODIFIERS, load_keys, held_action
 from core import Arena, SETS, rows, heat
 
 ROOT='https://github.com/NMaass/levi907-mtga-draft-assistant'
@@ -13,9 +14,31 @@ LOG=Path(os.getenv('USERPROFILE',''))/'AppData/LocalLow/Wizards Of The Coast/MTG
 user=ctypes.windll.user32
 user.GetForegroundWindow.restype=ctypes.c_void_p
 user.GetWindowTextW.argtypes=[ctypes.c_void_p,ctypes.c_wchar_p,ctypes.c_int]
+kernel=ctypes.windll.kernel32
+user.GetWindowThreadProcessId.argtypes=[ctypes.c_void_p,ctypes.POINTER(ctypes.c_ulong)]
+kernel.OpenProcess.argtypes=[ctypes.c_ulong,ctypes.c_int,ctypes.c_ulong]
+kernel.OpenProcess.restype=ctypes.c_void_p
+kernel.QueryFullProcessImageNameW.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_wchar_p,ctypes.POINTER(ctypes.c_ulong)]
+kernel.CloseHandle.argtypes=[ctypes.c_void_p]
+
 def foreground():
+    hwnd=user.GetForegroundWindow()
+    if not hwnd:
+        return False
+    pid=ctypes.c_ulong()
+    user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+    handle=kernel.OpenProcess(0x1000,False,pid.value)  # query limited information
+    if handle:
+        try:
+            path=ctypes.create_unicode_buffer(1024)
+            size=ctypes.c_ulong(len(path))
+            if kernel.QueryFullProcessImageNameW(handle,0,path,ctypes.byref(size)):
+                return Path(path.value).name.lower()=='mtga.exe'
+        finally:
+            kernel.CloseHandle(handle)
+    # Some installations restrict process queries.
     title=ctypes.create_unicode_buffer(512)
-    user.GetWindowTextW(user.GetForegroundWindow(),title,512)
+    user.GetWindowTextW(hwnd,title,512)
     return title.value.lower().strip() in ('mtga','mtg arena','magic: the gathering arena','mtgarena')
 
 async def read_image(data):
@@ -145,7 +168,7 @@ class Controller:
         self.file=None
         self.opponent=''
         self.settings=QSettings('Levi907','Draft Assistant')
-        self.keys=self.settings.value('keys','ASBD')
+        self.keys,self.modifier=load_keys(self.settings)
         self.colors=self.settings.value('colors','')
         self.tray=QSystemTrayIcon(icon())
         self.tray.setToolTip("Levi907's MTGA Draft Assistant")
@@ -190,21 +213,35 @@ class Controller:
         combo.addItems(['Auto','WU','WB','WR','WG','UB','UR','UG','BR','BG','RG'])
         combo.setCurrentText(self.colors or 'Auto')
         form.addRow('Count cards in',combo)
+        modifier=QComboBox()
+        modifier.addItems(list(MODIFIERS))
+        modifier.setCurrentText(self.modifier)
+        form.addRow('Hold with',modifier)
         fields=[]
         for name,k in zip(('Inspect','Pack heat','Pool','Wheel / opponent'),self.keys):
-            field=QLineEdit(k)
-            field.setMaxLength(1)
+            field=QComboBox()
+            field.addItems(list(KEYS))
+            field.setCurrentText(k)
             fields.append(field)
-            form.addRow(name+'     Alt +',field)
+            form.addRow(name,field)
+        reset=QPushButton('Restore F6–F9 without modifiers')
+        def defaults():
+            modifier.setCurrentText('None')
+            for field,k in zip(fields,DEFAULT):
+                field.setCurrentText(k)
+        reset.clicked.connect(defaults)
+        form.addRow(reset)
         save=QPushButton('Save')
         def apply():
-            keys=''.join(f.text().upper() for f in fields)
-            if not re.fullmatch('[A-Z0-9]{4}',keys) or len(set(keys))!=4:
-                QMessageBox.warning(self.win,'Shortcuts','Choose four different letters or digits.')
+            keys=tuple(f.currentText() for f in fields)
+            if len(set(keys))!=4:
+                QMessageBox.warning(self.win,'Shortcuts','Choose four different keys.')
                 return
             self.keys=keys
+            self.modifier=modifier.currentText()
             self.colors=combo.currentText() if combo.currentIndex() else ''
-            self.settings.setValue('keys',keys)
+            self.settings.setValue('shortcutsV2',','.join(keys))
+            self.settings.setValue('modifier',self.modifier)
             self.settings.setValue('colors',self.colors)
             self.win.close()
         save.clicked.connect(apply)
@@ -231,7 +268,7 @@ class Controller:
 
     def poll(self):
         pressed=lambda k:user.GetAsyncKeyState(k)&0x8000
-        key=next((i for i,k in enumerate(self.keys) if pressed(ord(k))),None) if pressed(18) and foreground() else None
+        key=held_action(self.keys,self.modifier,pressed,foreground)
         if key!=self.held:
             self.decktext=None
             self.held=key
@@ -306,7 +343,8 @@ class Controller:
             self.message('Waiting for a supported draft','Enable Detailed Logs in Arena. Supports FRA and TRK.')
             return
         if a.mode=='Match' and key!=0:
-            self.message('In game','Hold Alt + '+self.keys[0]+' to inspect a card from the last draft.')
+            prefix='' if self.modifier=='None' else self.modifier+' + '
+            self.message('In game','Hold '+prefix+self.keys[0]+' to inspect a card from the last draft.')
             return
         db=SETS[a.code]
         if key==2:
@@ -371,6 +409,10 @@ if __name__=='__main__':
         buf.open(QIODevice.WriteOnly)
         test.save(buf,'PNG')
         control=Controller()
+        control.options()
+        assert [f.currentText() for f in control.win.findChildren(QComboBox)][-4:]==list(control.keys)
+        control.win.close()
+        foreground()
         assert control.worker.submit(identify,bytes(buf.data()),80,60,SETS['FRA']).result()=='106226'
         control.arena=a
         control.open(2)

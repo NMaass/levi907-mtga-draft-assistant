@@ -6,16 +6,18 @@ Offline statistics calculated from [17Lands public game data](https://www.17land
 
 ## Get started
 
-Download **Levi907-Setup.exe** from [Releases](https://github.com/NMaass/levi907-mtga-draft-assistant/releases). This is an unsigned Windows x64 preview. Use English Arena in windowed or borderless mode, with the Windows English OCR language feature installed. In Arena, enable **Options → Account → Detailed Logs (Plugin Support)** and restart Arena before drafting. Launch the assistant from Start. A **7** appears in the notification area. Right-click it to pin a color pair, change the four Alt shortcuts, [give public feedback](https://github.com/NMaass/levi907-mtga-draft-assistant/issues/new?template=feedback.yml), or quit.
+Download **Levi907-Setup.exe** from [Releases](https://github.com/NMaass/levi907-mtga-draft-assistant/releases). This is an unsigned Windows x64 preview. Use English Arena in windowed or borderless mode, with the Windows English OCR language feature installed. In Arena, enable **Options → Account → Detailed Logs (Plugin Support)** and restart Arena before drafting. Launch the assistant from Start. A **7** appears in the notification area. Right-click it to pin a color pair, change the four shortcuts and their modifier, [give public feedback](https://github.com/NMaass/levi907-mtga-draft-assistant/issues/new?template=feedback.yml), or quit.
+
+**Upgrading from 0.1.0** Quit the old tray app before installing. The original Alt defaults become F6–F9. Custom letters or digits keep their order and use Ctrl + Shift. Right-click **7 → Colors and shortcuts** to change the modifier or restore F6–F9, then save. On laptops with media keys, try holding Fn as well. Choose keys that Arena leaves unused, since the assistant does not block keystrokes.
 
 | Hold | While drafting |
 |---|---|
-| Alt + A | Hover until the title enlarges, then inspect the recognized card. Check its name. |
-| Alt + S | Show a colored dot beside each recognized pack title. |
-| Alt + B | Count on-color two-mana creatures, likely removal and cheap plays. |
-| Alt + D | See what disappeared when the pack came back, excluding your pick. |
+| F6 | Hover until the title enlarges, then inspect the recognized card. Check its name. |
+| F7 | Show a colored dot beside each recognized pack title. |
+| F8 | Count on-color two-mana creatures, likely removal and cheap plays. |
+| F9 | See what disappeared when the pack came back, excluding your pick. |
 
-In matches Alt + A uses the last recognized draft set. For open-decklist matches, right-click the tray icon and select **Paste open decklist**. Hold Alt + D during play to read it, using the up and down arrows to scroll. The pasted list stays in memory until replaced, cleared or the app exits. It never reads the opponent’s hidden cards. There is no automatic deck tracker. The assistant reads the local Player.log and uses Windows text recognition on the monitor under the pointer only when inspecting a card or pack. Images stay in memory on this PC. No log or screenshot uploads. Feedback opens a public GitHub form for you to review and submit.
+In matches F6 uses the last recognized draft set. For open-decklist matches, right-click the tray icon and select **Paste open decklist**. Hold F9 during play to read it, using the up and down arrows to scroll. The pasted list stays in memory until replaced, cleared or the app exits. It never reads the opponent’s hidden cards. There is no automatic deck tracker. The assistant reads the local Player.log and uses Windows text recognition on the monitor under the pointer only when inspecting a card or pack. Images stay in memory on this PC. No log or screenshot uploads. Feedback opens a public GitHub form for you to review and submit.
 
 ## Reading the numbers
 
