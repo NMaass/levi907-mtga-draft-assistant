@@ -39,10 +39,10 @@ when Arena loses focus. Shortcuts are remappable.
 
 | Default | During a draft | During a match |
 | --- | --- | --- |
-| F6 | Inspect the hovered card and check pool counts | Inspect a card from the last recognized draft set |
-| F7 | Compare overall card strength across the pack | Draft only |
-| F8 | Check the pool in the selected colors | Draft only |
-| F9 | See what disappeared when the pack returned | Read an open decklist the player pasted |
+| Alt+A | Inspect the hovered card and check pool counts | Inspect a card from the last recognized draft set |
+| Alt+S | Compare overall card strength across the pack | Draft only |
+| Alt+B | Check the pool in the selected colors | Draft only |
+| Alt+D | See what disappeared when the pack returned | Read an open decklist the player pasted |
 
 ## Capabilities and Constraints
 

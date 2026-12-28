@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, QTimer, QSettings, QPoint, QBuffer, QIODevice
 from PySide6.QtGui import QCursor, QIcon, QPixmap, QPainter, QColor, QFont
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QComboBox, QPushButton, QSystemTrayIcon, QMenu, QFormLayout, QMessageBox, QPlainTextEdit)
+from arena_hotkeys import ArenaHotkeys
 from shortcuts import DEFAULT, KEYS, MODIFIERS, load_keys, held_action
 from core import Arena, SETS, rows, heat
 
@@ -180,6 +181,9 @@ class Controller:
         self.menu.addAction('Quit',app.quit)
         self.tray.setContextMenu(self.menu)
         self.tray.show()
+        self.hotkeys=ArenaHotkeys()
+        self.hotkeys.activated.connect(self.on_alt)
+        app.aboutToQuit.connect(self.hotkeys.clear)
         self.tick=QTimer()
         self.tick.timeout.connect(self.poll)
         self.tick.start(35)
@@ -224,9 +228,9 @@ class Controller:
             field.setCurrentText(k)
             fields.append(field)
             form.addRow(name,field)
-        reset=QPushButton('Restore F6–F9 without modifiers')
+        reset=QPushButton('Restore Alt+A / S / B / D')
         def defaults():
-            modifier.setCurrentText('None')
+            modifier.setCurrentText('Alt')
             for field,k in zip(fields,DEFAULT):
                 field.setCurrentText(k)
         reset.clicked.connect(defaults)
@@ -266,9 +270,12 @@ class Controller:
         except OSError:
             self.file=None
 
-    def poll(self):
-        pressed=lambda k:user.GetAsyncKeyState(k)&0x8000
-        key=held_action(self.keys,self.modifier,pressed,foreground)
+    def on_alt(self, action):
+        # A queued notification can arrive just after switching windows.
+        if self.modifier=='Alt' and foreground():
+            self.set_action(action)
+
+    def set_action(self, key):
         if key!=self.held:
             self.decktext=None
             self.held=key
@@ -279,6 +286,26 @@ class Controller:
             self.future=None
             if key is not None:
                 self.open(key)
+
+    def poll(self):
+        pressed=lambda k:user.GetAsyncKeyState(k)&0x8000
+        if self.modifier=='Alt':
+            active=foreground()
+            requested=self.keys if active else ()
+            if requested!=self.hotkeys.requested:
+                self.hotkeys.configure(requested)
+                conflicts=[k for k in requested if KEYS[k] not in self.hotkeys.bound.values()]
+                hint="Levi907's MTGA Draft Assistant"
+                if conflicts:
+                    hint+=' — Windows could not reserve '+', '.join('Alt+'+k for k in conflicts)
+                self.tray.setToolTip(hint)
+            # Also handle held keys on focus change or a registration conflict.
+            key=held_action(self.keys,self.modifier,pressed,lambda:active)
+        else:
+            if self.hotkeys.requested:
+                self.hotkeys.clear()
+            key=held_action(self.keys,self.modifier,pressed,foreground)
+        self.set_action(key)
         if key==3 and self.arena.mode=='Match' and getattr(self,'decktext',None) and self.opponent and self.panel.isVisible():
             scroll=self.decktext.verticalScrollBar()
             scroll.setValue(scroll.value()+int(bool(pressed(40)))-int(bool(pressed(38))))
@@ -409,6 +436,20 @@ if __name__=='__main__':
         buf.open(QIODevice.WriteOnly)
         test.save(buf,'PNG')
         control=Controller()
+        # Exercise Windows registration, native Qt dispatch and cleanup without Arena.
+        from arena_hotkeys import BASE_ID, MOD_ALT, WM_HOTKEY
+        from ctypes import wintypes
+        control.tick.stop()
+        control.hotkeys.configure(DEFAULT)
+        assert len(control.hotkeys.bound)==4
+        received=[]
+        control.hotkeys.activated.connect(received.append)
+        user.SendMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
+        for index,key in enumerate(DEFAULT):
+            user.SendMessageW(control.hotkeys.hwnd,WM_HOTKEY,BASE_ID+index,(KEYS[key]<<16)|MOD_ALT)
+        assert received==[0,1,2,3], received
+        control.hotkeys.clear()
+        assert not control.hotkeys.bound
         control.options()
         assert [f.currentText() for f in control.win.findChildren(QComboBox)][-4:]==list(control.keys)
         control.win.close()

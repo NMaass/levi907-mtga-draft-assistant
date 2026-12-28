@@ -1,5 +1,5 @@
 """Windows virtual keys used only while Arena is in the foreground."""
-DEFAULT = ('F6', 'F7', 'F8', 'F9')
+DEFAULT = ('A', 'S', 'B', 'D')
 KEYS = {f'F{i}': 0x6f+i for i in range(1, 13)}
 KEYS.update({c: ord(c) for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'})
 MODIFIERS = {'None': (), 'Shift': (16,), 'Ctrl': (17,), 'Ctrl + Shift': (17,16), 'Alt': (18,)}
@@ -13,8 +13,8 @@ def load_keys(settings):
     # Old releases stored only four letters/digits and always required Alt.
     legacy = settings.value('keys', 'ASBD')
     if legacy != 'ASBD' and len(legacy)==4 and len(set(legacy))==4 and all(k in KEYS for k in legacy):
-        return tuple(legacy), 'Ctrl + Shift'
-    return DEFAULT, 'None'
+        return tuple(legacy), 'Alt'
+    return DEFAULT, 'Alt'
 
 
 def held_action(keys, modifier, pressed, foreground):
